@@ -21,13 +21,6 @@ STUBS = [
 ]
 
 建表 = """
-CREATE TABLE IF NOT EXISTS 层序封印表 (
-  编号 INTEGER PRIMARY KEY AUTOINCREMENT,
-  目标键 TEXT, 层序摘要 TEXT, 返回形态 TEXT, 封印号 TEXT, 状态 TEXT,
-  时刻 TEXT NOT NULL DEFAULT '',
-  载荷 TEXT NOT NULL DEFAULT '{}'
-);
-
 CREATE TABLE IF NOT EXISTS 名空间册 (
   名空间键 TEXT PRIMARY KEY,
   别名 TEXT NOT NULL,
@@ -91,8 +84,12 @@ CREATE TABLE IF NOT EXISTS 胜者键影 (
 
 
 def 初始化库() -> None:
+    from app.modules import 层序封印
+
     with 连接() as c:
         c.executescript(建表)
+        # 层序封印表结构只由「层序封印」模块一处定义（收口一处）。
+        层序封印.初始化(c)
         for n in STUBS:
             c.execute("INSERT OR IGNORE INTO 空桩(名) VALUES (?)", (n,))
         

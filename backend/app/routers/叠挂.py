@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.db import 写事务, 连接, 预置目录
 from app.modules import tip_11_stack_cover_layer as 叠
+from app.modules import 层序封印 as 封
 
 api = APIRouter()
 
@@ -49,6 +50,11 @@ def _锁失败闭(e: sqlite3.OperationalError):
     raise
 
 
+def _封印失败闭(e: 封.封印异常):
+    """层序封印闸失败闭：一律 409 + 中文错码，不写入、不吐形态。"""
+    raise HTTPException(409, {"错码": e.错码, "说明": str(e)})
+
+
 @api.post("/stack/push")
 def 叠层(body: 叠层入):
     """同目标叠新层：挂载账+层叠清单+层序账同票提交；并发双叠失败闭。"""
@@ -57,7 +63,7 @@ def 叠层(body: 叠层入):
     if not 叠.挂载号正则.match(挂载号):
         raise HTTPException(400, "挂载号仅允许字母数字、-、_ 且不超过 64 字符")
     try:
-        with 写事务(超时=body.锁超时毫秒 / 1000) as c:
+        with 写事务(body.锁超时毫秒 / 1000) as c:
             c.execute(
                 "INSERT OR IGNORE INTO 名空间册(名空间键,别名,类型,说明,入册时) VALUES (?,?,?,?,?)",
                 (body.名空间键, "叠挂演示名空间", "主机", "叠挂链路自动入册", 叠.此刻()),
@@ -74,6 +80,8 @@ def 叠层(body: 叠层入):
             )
     except sqlite3.OperationalError as e:
         _锁失败闭(e)
+    except 封.封印异常 as e:
+        _封印失败闭(e)
     except sqlite3.IntegrityError as e:
         raise HTTPException(409, f"叠层冲突，失败闭（未写入任何层）：{e}")
     return 果
@@ -90,17 +98,33 @@ def 卸顶(body: 目标入):
         raise HTTPException(409, str(e))
     except LookupError as e:
         raise HTTPException(404, str(e))
+    except 封.封印异常 as e:
+        _封印失败闭(e)
     except sqlite3.OperationalError as e:
         _锁失败闭(e)
     return 果
 
 
 @api.get("/stack/cover/{target:path}")
-def 核证(target: str, 形态: str | None = None):
-    """读裁决核证：回目标、层序、返回形态、内容哈希、valid；漂移即 STACK_DRIFT。"""
+def 核证(target: str, 形态: str | None = None, 收据: str | None = None):
+    """读裁决核证：先撞层序封印；有层无封印整拒「层序封印空」，邻目标收据拒，漂移即 STACK_DRIFT。"""
     try:
         with 连接() as c:
-            return 叠.核证(c, target, 形态)
+            return 叠.核证(c, target, 形态, 收据)
+    except 封.封印异常 as e:
+        _封印失败闭(e)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@api.get("/stack/cover28/{target:path}")
+def 核证口28(target: str, 形态: str | None = None, 收据: str | None = None):
+    """核证口（28）：先回返回形态，再回目标键、层序摘要、封印在不在、形态稳灯、核对位。"""
+    try:
+        with 连接() as c:
+            return 封.核证口(c, target, 形态, 收据)
+    except 封.封印异常 as e:
+        _封印失败闭(e)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -118,7 +142,23 @@ def 目标们():
             ).fetchall()
         ]
         for k in keys:
-            v = 叠.核证(c, k)
+            try:
+                v = 叠.核证(c, k)
+            except 封.封印异常 as e:
+                out.append(
+                    {
+                        "目标键": k,
+                        "臂": 叠.钉死臂,
+                        "真相源": 叠.真相源,
+                        "层序世代": 0,
+                        "层数": 0,
+                        "返回形态": {"形态": "整拒", "行数": 0},
+                        "内容哈希": None,
+                        "valid": False,
+                        "错码": e.错码,
+                    }
+                )
+                continue
             out.append(
                 {
                     "目标键": k,
@@ -203,6 +243,40 @@ def 抹胜者(body: 目标入):
     return {"已抹": True, "说明": "顶层（胜者）行被旁路抹除，层序账未刷新 —— 核证不得静默绿"}
 
 
+@api.post("/演示/叠挂/挖封印")
+def 挖封印(body: 目标入):
+    """负例：挖掉本目标层序封印（模拟证明丢失）——再读须整拒「层序封印空」。
+
+    选定臂：同票层序臂。封印挖除后，读与再叠一律失败闭，形态不漂、不吐。
+    """
+    目标键 = _规范化或400(body.目标键)
+    with 写事务() as c:
+        n = 封.挖除(c, 目标键)
+    return {"已挖": n, "说明": "层序封印已挖除 —— 再读须整拒「层序封印空」，再叠须失败闭"}
+
+
+@api.post("/演示/叠挂/半截封印")
+def 半截封印(body: 目标入):
+    """负例：事务内写入半截封印即崩，整笔回滚——封印仍停在上次成功水位（叠前）。"""
+    目标键 = _规范化或400(body.目标键)
+
+    class 模拟被杀(Exception):
+        pass
+
+    try:
+        with 写事务() as c:
+            封.注入半截(c, 目标键)
+            raise 模拟被杀("模拟 kill -9：封印已写半截即崩")
+    except 模拟被杀:
+        pass
+    with 连接() as c:
+        return {
+            "已回滚": True,
+            "说明": "半截封印整笔回滚到叠前水位",
+            "核证口": 封.核证口(c, 目标键),
+        }
+
+
 @api.post("/演示/叠挂/清场")
 def 清场(body: 目标入):
     """测试复位：清空目标的层、账、影（夹具一键断言前置）。"""
@@ -211,7 +285,9 @@ def 清场(body: 目标入):
         ids = [
             r["挂载号"]
             for r in c.execute(
-                "SELECT 挂载号 FROM 层叠清单 WHERE 目标键=?", (目标键,)
+                """SELECT 挂载号 FROM 层叠清单 WHERE 目标键=?
+                   UNION SELECT 挂载号 FROM 挂载账 WHERE 目标路径=? AND 挂载号 LIKE 'mnt-%'""",
+                (目标键, 目标键),
             ).fetchall()
         ]
         n层 = c.execute("DELETE FROM 层叠清单 WHERE 目标键=?", (目标键,)).rowcount
@@ -219,7 +295,9 @@ def 清场(body: 目标入):
             c.execute("DELETE FROM 挂载账 WHERE 挂载号=?", (mid,))
         n账 = c.execute("DELETE FROM 层序账 WHERE 目标键=?", (目标键,)).rowcount
         n影 = c.execute("DELETE FROM 胜者键影 WHERE 目标键=?", (目标键,)).rowcount
-    return {"已清": True, "清层": n层, "清账": n账, "清影": n影, "挂载号": ids}
+        # 层序封印只经「层序封印」模块的收口接口清除。
+        n封 = 封.挖除(c, 目标键)
+    return {"已清": True, "清层": n层, "清账": n账, "清影": n影, "清封": n封, "挂载号": ids}
 
 
 @api.get("/预置/叠挂/{p:path}")

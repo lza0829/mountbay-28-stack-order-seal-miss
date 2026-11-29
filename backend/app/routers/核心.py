@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.db import 连接, 写事务
 from app.modules import tip_11_stack_cover_layer as 叠11
+from app.modules import 层序封印 as 封
 
 api = APIRouter()
 
@@ -182,39 +183,51 @@ def 释放忙点(busy_id: str):
 
 @api.post("/mnt/{mount_id}/umount")
 def 卸载(mount_id: str):
-    with 写事务() as c:
-        m = c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mount_id,)).fetchone()
-        if not m:
-            raise HTTPException(404, "挂载不存在")
-        if m["状态"] != "已挂":
-            raise HTTPException(400, "已非已挂")
-        busy = c.execute(
-            "SELECT COUNT(*) n FROM 忙点闸 WHERE 挂载号=? AND 状态='占用'",
-            (mount_id,),
-        ).fetchone()["n"]
-        if busy:
-            raise HTTPException(409, f"忙点占用中({busy})，拒绝卸载")
-        
-        layer = c.execute(
-            "SELECT * FROM 层叠清单 WHERE 挂载号=?", (mount_id,)
-        ).fetchone()
-        if layer:
-            顶 = c.execute(
-                "SELECT * FROM 层叠清单 WHERE 目标键=? ORDER BY 层位 DESC LIMIT 1",
-                (layer["目标键"],),
+    try:
+        with 写事务() as c:
+            m = c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mount_id,)).fetchone()
+            if not m:
+                raise HTTPException(404, "挂载不存在")
+            if m["状态"] != "已挂":
+                raise HTTPException(400, "已非已挂")
+            busy = c.execute(
+                "SELECT COUNT(*) n FROM 忙点闸 WHERE 挂载号=? AND 状态='占用'",
+                (mount_id,),
+            ).fetchone()["n"]
+            if busy:
+                raise HTTPException(409, f"忙点占用中({busy})，拒绝卸载")
+
+            layer = c.execute(
+                "SELECT * FROM 层叠清单 WHERE 挂载号=?", (mount_id,)
             ).fetchone()
-            if 顶["层号"] != layer["层号"]:
-                raise HTTPException(
-                    409,
-                    f"叠挂目标 {layer['目标键']} 上 {layer['层序']} 非顶层，须先卸 {顶['层序']}",
-                )
-            c.execute("DELETE FROM 层叠清单 WHERE 层号=?", (layer["层号"],))
-            叠11.刷新层序账(c, layer["目标键"])
-        c.execute(
-            "UPDATE 挂载账 SET 状态='已卸', 卸载时=? WHERE 挂载号=?",
-            (此刻(), mount_id),
-        )
-        r = c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mount_id,)).fetchone()
+            if layer:
+                # 叠层下挂载：卸载前同样先撞层序封印（有层无封印 → 失败闭）。
+                封.写闸(c, layer["目标键"])
+                顶 = c.execute(
+                    "SELECT * FROM 层叠清单 WHERE 目标键=? ORDER BY 层位 DESC LIMIT 1",
+                    (layer["目标键"],),
+                ).fetchone()
+                if 顶["层号"] != layer["层号"]:
+                    raise HTTPException(
+                        409,
+                        f"叠挂目标 {layer['目标键']} 上 {layer['层序']} 非顶层，须先卸 {顶['层序']}",
+                    )
+                c.execute("DELETE FROM 层叠清单 WHERE 层号=?", (layer["层号"],))
+                叠11.刷新层序账(c, layer["目标键"])
+                余 = 叠11.读层序(c, layer["目标键"])
+                if 余:
+                    封.封印(
+                        c, 目标键=layer["目标键"], 行=余, 形态=封.形态_清单多行, 来源="卸载"
+                    )
+                else:
+                    封.解除(c, layer["目标键"], 来源="卸空")
+            c.execute(
+                "UPDATE 挂载账 SET 状态='已卸', 卸载时=? WHERE 挂载号=?",
+                (此刻(), mount_id),
+            )
+            r = c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mount_id,)).fetchone()
+    except 封.封印异常 as e:
+        raise HTTPException(409, {"错码": e.错码, "说明": str(e)})
     return 行(r)
 
 
@@ -232,7 +245,22 @@ def 载界验():
                 "SELECT 目标键 FROM 层序账 UNION SELECT 目标键 FROM 层叠清单 ORDER BY 1"
             ).fetchall()
         ]:
-            v = 叠11.核证(c, k)
+            try:
+                v = 叠11.核证(c, k)
+            except 封.封印异常 as e:
+                叠挂.append(
+                    {
+                        "目标键": k,
+                        "臂": 叠11.钉死臂,
+                        "返回形态": {"形态": "整拒", "行数": 0},
+                        "层序世代": 0,
+                        "内容哈希": None,
+                        "valid": False,
+                        "错码": e.错码,
+                        "差异": {"错码": e.错码, "说明": str(e)},
+                    }
+                )
+                continue
             叠挂.append(
                 {
                     "目标键": k,
@@ -284,6 +312,18 @@ def 取核证_28(键: str | None = None):
         return _bf_mod_28.查现场(conn, 键)
     finally:
         conn.close()
+
+
+@api.get("/核证/层序封印/{target:path}")
+def 取核证单目标_28(target: str, 形态: str | None = None, 收据: str | None = None):
+    """核证口（28）：先回返回形态，再回目标键 / 层序摘要 / 封印在不在 / 形态稳灯 / 核对位。"""
+    try:
+        with 连接() as c:
+            return _bf_mod_28.核证口(c, target, 形态, 收据)
+    except _bf_mod_28.封印异常 as e:
+        raise HTTPException(409, {"错码": e.错码, "说明": str(e)})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @api.post("/核证/层序封印/巡检")
